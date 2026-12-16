@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Teaching a model to read books aloud – Bryce Edwards</title>
+  <meta name="description" content="How we built Earbook’s narrator: 65 hours of audiobooks for about $125 of cloud compute, including the parts that didn’t work.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap">
+  <link rel="stylesheet" href="post.css">
+</head>
+<body>
+<main>
+<a class="home" href="../">Bryce Edwards</a>
+<article>
+<h1>Teaching a model to read books aloud</h1>
+<time datetime="2026-12-02">December 2, 2026</time>
+<p>Earbook’s narrator isn’t a model; it’s a pipeline with a model in the middle. Over about six weeks we built all of it: training data made from public-domain recordings, a fine-tuned open voice model, a “spoken edition” of each book rewritten for the ear, a narrator that checks every sentence the voice says and retries the failures, and a publishing step that puts chapters into the app with a timing for every paragraph. The result is 65 hours of finished audiobooks in the app, for about $125 of cloud compute. This is how it went, including the parts that didn’t.</p>
+<figure><div class="scroll"><svg viewBox="23 0 706 300" role="img" aria-label="Book text becomes a spoken edition, then the fine-tuned voice reads it. Every take is checked; failures go back to the voice, passes are published to the Earbook app."><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#16181d"/></marker></defs><text class="t" x="24" y="28">The model is one stage of six</text><g fill="none" stroke="#16181d" stroke-width="1.5" marker-end="url(#ar)"><path d="M224 100H274" marker-end="url(#ar)"/><path d="M476 100H526" marker-end="url(#ar)"/><path d="M608 136V202" marker-end="url(#ar)"/><path d="M648 204V138" marker-end="url(#ar)"/><path d="M528 240H478" marker-end="url(#ar)"/><path d="M276 240H226" marker-end="url(#ar)"/></g><g class=""><rect x="24" y="64" width="200" height="72" rx="14"/><text class="b" x="38" y="89">Book text</text><text x="38" y="108">Standard Ebooks edition,</text><text x="38" y="124">the page the app shows</text></g><g class=""><rect x="276" y="64" width="200" height="72" rx="14"/><text class="b" x="290" y="89">Spoken edition</text><text x="290" y="108">Rewritten as a narrator</text><text x="290" y="124">would say it aloud</text></g><g class="m"><rect x="528" y="64" width="200" height="72" rx="14"/><text class="b" x="542" y="89">Fine-tuned voice</text><text x="542" y="108">One sentence at a time,</text><text x="542" y="124">64 at once on one GPU</text></g><g class=""><rect x="528" y="204" width="200" height="72" rx="14"/><text class="b" x="542" y="229">Checks on every take</text><text x="542" y="248">Words, ending, voice,</text><text x="542" y="264">accent and pace</text></g><g class=""><rect x="276" y="204" width="200" height="72" rx="14"/><text class="b" x="290" y="229">Publish</text><text x="290" y="248">Chapters with pauses,</text><text x="290" y="264">-18 LUFS, paragraph times</text></g><g class=""><rect x="24" y="204" width="200" height="72" rx="14"/><text class="b" x="38" y="229">Earbook app</text><text x="38" y="248">Listen, or read along with</text><text x="38" y="264">the paragraph highlighted</text></g><text x="600" y="174" text-anchor="end">each take</text><text x="656" y="174">fails: retry</text><text x="502" y="231" text-anchor="middle">passes</text></svg></div></figure>
+<p>The training data behind the voice was built by a pipeline of its own, described below. A take that fails a check goes round again, up to eight times; one that never passes is kept at its best and flagged for a listener.</p>
+<h2>Why build our own narrator</h2>
+<p>Earbook is a free app of public-domain audiobooks, so the narration has to be cheap at catalogue scale, and we wanted a voice that is ours rather than a vendor’s. Renting a voice per character is simple, but the bill grows with every book and the voice belongs to someone else.</p>
+<p>The bet was that an open text-to-speech model, fine-tuned on public-domain recordings, could narrate well enough for a free app at a fraction of the cost. We started from Qwen3-TTS 1.7B Base, the Qwen team’s open voice-cloning model under the Apache 2.0 licence. It is small enough to fine-tune on one rented GPU and generates audio as tokens, the way a language model generates text.</p>
+<p>Early on, before batching, it looked like a bad bet: unbatched, a 120,000-word novel came to about 19 GPU-hours, roughly $75, level with ElevenLabs’ premium tier and seven times OpenAI’s speech API. Batching fixed that (below), and by the end a novel cost about $4 to $10 to narrate, checks included.</p>
+<h2>Why audiobooks are hard for TTS models</h2>
+<p>An audiobook asks a voice to hold a listener for ten hours without once reminding them it’s a machine, and the human ear is very good at noticing.</p>
+<p>Most speech AI is built and judged one sentence at a time: a reply from an assistant, a line of navigation, a sentence in a benchmark. Get 99% of sentences right and it sounds excellent. A novel is a different scale. An average book in Earbook’s catalogue is about 169,000 words, roughly 10,000 sentences and 16 hours of listening, all heard by one person in order. At 99%, that’s a hundred moments in a single book where something sounds wrong.</p>
+<p>And “wrong” covers far more than mistakes in the words. Every failure that pulled our listener out of the story was small:</p>
+<ul><li><strong>A word cut short:</strong> “vam” for vampire, “uns-” for unseemly. Whisper heard “vampire” in audio that stops at “vam”, because a speech recogniser fills in what it expects. A listener hears the gap.</li>
+<li><strong>One word with the wrong tune:</strong> the fine-tune lost two of its 18-2 test passages to an odd intonation on the single word “inn”.</li>
+<li><strong>A sentence in a slightly different voice,</strong> or briefly in another accent, in the middle of a paragraph.</li>
+<li><strong>Each sentence sounding like a different character,</strong> because the model starts afresh at every full stop. No single sentence is wrong; the paragraph is.</li>
+<li><strong>A line read in the wrong mood:</strong> “We’ve met before,” muttered Gatsby, read as if he didn’t mutter. A narrator reads ahead and knows how a line should sound before saying it.</li>
+</ul>
+<p>None of these makes the text harder to understand. Each one breaks the illusion that someone is telling you a story. The better the voice, the more one glitch stands out, because there’s nothing else to explain it away.</p>
+<p>That is also why the problem is hard to measure. The automatic checks we built catch missing words, cut endings, drift and accent, the things that are objectively wrong. They can’t hear a flat line, a misplaced stress or a mood that doesn’t fit, and those are what a listener notices most. Research agrees: listeners’ ratings of a paragraph <a href="https://www.isca-archive.org/ssw_2019/clark19_ssw.pdf">can’t be predicted from ratings of its sentences heard alone</a>, yet nearly every public speech benchmark scores sentences on their own.</p>
+<p>So the bar for an audiobook narrator isn’t “intelligible” or even “natural”. It’s “never pulls you out”. The rest of this post is mostly about chasing that bar: checks that catch the objective failures cheaply, and blind listening tests for everything else.</p>
+<h2>Choosing whose voice</h2>
+<p>The voice is a blend of two LibriVox volunteers, Kevin W. Davidson and Mark F. Smith, so it sounds like a narrator without being any one person.</p>
+<p>LibriVox volunteers record public-domain books and dedicate the recordings to the public domain, which makes them the obvious training data. We surveyed who had read the books in Earbook’s catalogue: 144 readers across 29 books, ranked by hours read solo, with an audio link for every chapter. For each living reader with five or more solo hours we took about 100 seconds from three chapters and measured:</p>
+<ul><li>a voice fingerprint (a speaker-embedding model) to see who sounds like whom</li>
+<li>pitch, pace and recording quality</li>
+<li>accent, with a classifier trained on Common Voice</li>
+</ul>
+<p>Clustering the fingerprints split readers into lower and higher voices, then into three groups within each. The groups were loose; these voices form a continuum. We picked two low, unhurried American voices that sound alike, so their average would sound natural rather than like a mixture.</p>
+<p>The blend works because the model represents a speaker as a vector. Training conditions each clip on its own reader’s voice; afterwards the narrator’s speaker is set to the average of the two readers’ vectors. Reweighting it takes a minute and no retraining. It is sensitive: 65% towards Kevin gives Kevin outright.</p>
+<h2>Turning volunteer recordings into training data</h2>
+<p>Every clip is labelled with the exact words of the edition the reader read from, not with a transcript, and a second, larger speech model settles every word where the book and the reader disagree.</p>
+<p>A training clip is audio plus the words spoken in it, and the words have to be right: the model learns whatever the label says. Transcripts are not good enough on their own. Whisper misspells names (“Obromov” for Oblomov) and tidies up what readers actually said. So each clip went through these steps:</p>
+<ol><li><strong>Fetch</strong> each reader’s original 128 kbps uploads from the Internet Archive, not LibriVox’s 64 kbps copies.</li>
+<li><strong>Transcribe</strong> with Whisper, with a time for every word.</li>
+<li><strong>Cut</strong> at sentence ends into clips of 1.5 to 14 seconds, dropping LibriVox’s spoken notices (“This is a LibriVox recording…”) and chapter headings.</li>
+<li><strong>Label</strong> each clip with the book’s own words where they line up with the transcript. LibriVox records which edition each recording was read from, usually a Project Gutenberg text.</li>
+<li><strong>Judge</strong> each word where book and transcript differ: a larger Whisper scores the audio against both readings. A real misreading (“rose patient” for “rose pale”) goes into the label; a mishearing doesn’t; a clip it can’t settle is dropped.</li>
+<li><strong>Check</strong> the clip is the reader (voice fingerprint against their average) and isn’t distorted, then level its loudness.</li>
+</ol>
+<p>The pilot set was 2,825 clips, 3.4 hours per reader, with a chapter of each held out for testing. On Modal it built in about ten minutes, with transcription running a chapter per CPU container and the judge on one GPU.</p>
+<h2>The first fine-tune, and why it sounded fine and then like noise</h2>
+<p>The published fine-tuning recipe had two problems that hid each other: it barely trained, so early models sounded fine, and when it did train, it trained the model on the wrong task.</p>
+<p>The first run wrote NaN into every weight by step 140 and carried on training. That came from precision: the recipe keeps weights, gradients and optimiser state all in bfloat16, whose 8 bits of mantissa swallow most of a 1e-5 update. Models trained that way barely moved from the base model, which is why they sounded fine. Keeping float32 master weights while computing in bfloat16 fixed the NaNs, and the model finally learned, at which point it produced noise: word error 1.0, voice similarity near zero.</p>
+<p>The reason was that the recipe’s training inputs didn’t match what the model sees when it speaks, in three ways:</p>
+<ol><li>The text embeddings skipped the projection the model applies at inference.</li>
+<li>The labels were shifted twice, once by the recipe and once by the loss, so the model learned to predict the frame after next.</li>
+<li>The sub-model that predicts each frame’s finer audio codes was fed the hidden state of the frame it was predicting, whose input already contains the answer.</li>
+</ol>
+<p>So the better the model fit the recipe’s objective, the worse it spoke. A probe settled it without any training: the pretrained model’s loss on a few batches under each layout was 0.9 with the three fixes and 10.5 as the recipe had it. We patch the recipe before every run, and each edit is checked to apply exactly once.</p>
+<p>Then overfitting. At a learning rate of 1e-5, held-out loss fell from 2.55 to 2.27 after one epoch and climbed back to 2.52 by the third, and the blended voice’s identity swung from epoch to epoch. At 2e-6 it reached 2.27 and stayed there. Seven hours of data supports about one epoch, and the lower rate makes a second one harmless. Each training run cost under a dollar on one H100.</p>
+<p>The smaller snags were the usual ones: the recipe crashed on reference clips of different lengths, the image needed a C compiler, and a broken model would generate for minutes per sentence until we capped it at 40 seconds.</p>
+<h2>Is it any good? Metrics that couldn’t hear</h2>
+<p>The automatic metrics said the fine-tune was no better than doing nothing; a blind listening test said a listener preferred it 18 times out of 20.</p>
+<p>We measured two things on held-out sentences: word error (Whisper’s transcript against the text) and voice similarity to each reader (cosine between voice fingerprints). On those, the fine-tune and the “untrained blend” scored the same. The untrained blend is the same base model with the two readers’ averaged voice vector and no weight changes at all. Both said every word (median word error 0.00), and both sat between the two readers: about 0.6 to Mark and 0.5 to Kevin, where a true clone of one reader scores 0.8 to himself. The only number that showed the fine-tune had learned anything was held-out loss, 2.55 down to 2.26.</p>
+<p>Neither metric hears delivery, so we asked a person. Twenty passages, each read by both voices and labelled only A and B in a random order. The fine-tune won 18 to 2, a split that would come up by chance about once in 2,500 tests. The listener’s notes explain why: “more interesting delivery”, “of the character’s line and of the paragraph as a whole”; the blend sounded “a bit monotone”, “as if reading just words, not a sentence”. The blend’s two wins were passages where the fine-tune put an odd intonation on a word, which no check could hear.</p>
+<p>That pattern held for the whole project. The metrics are good at catching what’s wrong: a missing word, a cut ending, another accent. They are no use for judging what’s good. Every decision about delivery came from blind listening.</p>
+<p>One experiment didn’t work: character voices. The model accepts a style instruction with each sentence, so we tried seven (“an anxious, excitable older woman”, Scottish, Irish and others) on six of the Bennets’ lines. Every word came through, but no accent or character did, and the voice itself drifted away from both readers. The Base variant we fine-tuned was never trained to follow instructions, so they only shift the voice. Character voices would have to come from cloning a reference clip per character.</p>
+<h2>From sentences to books: a narrator that checks every take</h2>
+<p>The model speaks one sentence at a time and gets roughly one take in six wrong, so the narrator around it checks every take and sends failures round again, up to eight times.</p>
+<p>The first listener found the problem that shaped it. Two sentences in Dracula’s first chapter ended a word early: “my stay may be very interesting” stopped at “very”. The check at the time compared a Whisper transcript with the text, and one word short in thirty is a 3% error, well under the threshold. We tried making the word easier (respelling it, splitting it, dropping the quotes) and none of it helped. The common word “interesting” was dropped as often as the Hungarian “impletata”. The voice drops a sentence’s last word about one take in three, whatever the word: the stop token fires a word early. That’s a decoding habit, not a vocabulary problem.</p>
+<p>Two things fixed it. A filler word (“Done.”) goes after every sentence, giving the voice something else to stop on, and is cut off at its measured start. And every word is now checked against the audio, not just a transcript:</p>
+<ul><li><strong>Forced alignment</strong> places each word of the text in the audio and scores it; Whisper is the second opinion.</li>
+<li><strong>The last word</strong> is judged by the aligner alone. Whisper “hears” vampire in audio that stops at “vam”, completing it the way a language model would. A cut word is also a stub, under 50 ms a letter, so “picturesque”, fully said but ending in a “sk” sound the aligner scores low, isn’t mistaken for one.</li>
+<li><strong>Voice drift:</strong> each take’s voice fingerprint is compared with the chapter’s own passing takes. A take well off on both readers goes again. This one came from a listener hearing a sentence in someone else’s voice.</li>
+<li><strong>Accent:</strong> a classifier compares each take with the chapter’s majority accent.</li>
+<li><strong>Pace:</strong> a take more than 60 words a minute over the chapter’s median goes again.</li>
+<li><strong>Added words:</strong> speech the text doesn’t account for, plus an extra word in the transcript.</li>
+</ul>
+<p>A sentence that fails all eight rounds is kept at its best take and flagged for a person to listen to, never silently dropped. In the finished books, 61 of 33,460 sentences ended flagged, about 0.2%.</p>
+<p>Each checker was tuned the same way: a listener went through the flagged and doubted sentences, marked what was really wrong, and we fixed whatever the checks had missed. Three listener rounds shaped the current set.</p>
+<h2>Batching, and picking a GPU</h2>
+<p>Generating sentences in batches made the voice about 12 times faster, and the cheapest card turned out to be the fastest per dollar.</p>
+<p>One sentence at a time, the model made 0.7 seconds of audio per GPU second, slower than real time. Batching 32 sentences together, sorted by length so little is wasted on padding, gave 9.2 seconds per GPU second on an H100. Neither OpenAI nor ElevenLabs sells a batch price for speech, so throughput is a lever only a self-hosted voice has.</p>
+<p>We then ran batches of 64 on three GPUs:</p>
+<div class="scroll"><table><tr><th scope="col">GPU (on Modal)</th><th scope="col">Times faster than real time</th><th scope="col">$ an hour</th><th scope="col">$ per hour of audio</th></tr>
+<tr><td>L40S</td><td class="n">20.6</td><td class="n">1.95</td><td class="n">0.09</td></tr>
+<tr><td>H100</td><td class="n">18.9</td><td class="n">3.95</td><td class="n">0.21</td></tr>
+<tr><td>A100 80GB</td><td class="n">13.8</td><td class="n">2.50</td><td class="n">0.18</td></tr>
+</table></div>
+<p>Batches of 96 gained nothing on any of them. The L40S, a 48 GB inference card, beat the H100 outright at half the price, so it narrates everything now.</p>
+<p>The rest was plumbing: a book runs in one container with the models loaded once, books run in parallel, each chapter’s progress is saved every two minutes, and a batch that runs out of memory is split in half and retried rather than killing the book. The first full launch was cancelled by exactly that, an out-of-memory error at batch 64.</p>
+<h2>The spoken edition: rewriting what the voice reads</h2>
+<p>Most of the first eleven books’ failures weren’t the voice at all but text no voice should read as printed, so the voice now reads a “spoken edition” of each book, the way a human narrator would say it.</p>
+<p>The first full run left 439 sentences flagged, and the first few in the review queue were unlistenable. Epictetus glosses English words with the Greek in parentheses (“opinion (ὑπόληψις)”). The Art of War prints Chinese characters before every name. Several books quote whole paragraphs of Latin and French. The voice read the Greek as noise, spelled out the Chinese, and mangled the Latin.</p>
+<p>A human narrator doesn’t read the page verbatim either. So the voice now reads a rewritten copy, while the app still shows the page as printed. The one hard constraint is that paragraphs are never merged or split: the app’s read-along highlighting maps audio to paragraphs, and as long as the spoken edition has the same paragraphs, that map holds for both texts.</p>
+<p>The rewriting has two layers:</p>
+<ul><li><strong>Rules</strong> for what is the same in every book: invisible typography, editors’ brackets and footnote marks, “&amp;c.” and “viz.”, and plain English asides in parentheses, read between commas so the voice pauses.</li>
+<li><strong>Judgements</strong> for what a rule can’t decide. A detector marks paragraphs with another script, another language or an editorial aside, and each one gets a written spoken version. Glosses are dropped where the English says the same, romanised names lose their marks, and long foreign passages are translated.</li>
+</ul>
+<p>The eleven books had 156 such paragraphs, about 15,000 words. Parallel AI agents wrote the spoken versions from a shared brief, and we sampled them by hand. A guard rejects any judgement that changes the author’s English around the marked spans. The agents found two bugs in the guard and reported them rather than writing around them.</p>
+<p>Re-narrating didn’t mean paying twice. The narrator kept every passing take for a sentence whose words hadn’t changed and generated only the rest: 994 of 33,468 sentences, about $6. Flags went from 439 to 65, and later splitter and reuse fixes took them to 61.</p>
+<div class="scroll"><table><tr><th scope="col">Book</th><th scope="col">Flags before</th><th scope="col">After</th></tr>
+<tr><td>The Enchiridion</td><td class="n">123</td><td class="n">0</td></tr>
+<tr><td>The Art of War</td><td class="n">65</td><td class="n">3</td></tr>
+<tr><td>Dracula</td><td class="n">57</td><td class="n">13</td></tr>
+<tr><td>The Great Gatsby</td><td class="n">39</td><td class="n">10</td></tr>
+<tr><td>The Picture of Dorian Gray</td><td class="n">37</td><td class="n">9</td></tr>
+<tr><td>Notes from Underground</td><td class="n">35</td><td class="n">5</td></tr>
+<tr><td>The Call of the Wild</td><td class="n">23</td><td class="n">7</td></tr>
+<tr><td>Heart of Darkness</td><td class="n">22</td><td class="n">12</td></tr>
+<tr><td>Frankenstein</td><td class="n">15</td><td class="n">0</td></tr>
+<tr><td>Meditations</td><td class="n">15</td><td class="n">2</td></tr>
+<tr><td>The Prince</td><td class="n">8</td><td class="n">0</td></tr>
+<tr><td><strong>Total</strong></td><td><strong>439</strong></td><td><strong>61</strong></td></tr>
+</table></div>
+<h2>Eleven books into the app</h2>
+<p>The first eleven catalogue books, 595,752 words and 65 hours of audio, were narrated for $22 of GPU time and published into the app in 11 minutes.</p>
+<p>Publishing rebuilds each of the app’s chapters from the narrator’s sentence takes. It cuts each take from the narrated audio, adds a narrator’s pauses (half a second between sentences, a second between paragraphs and after a heading), levels the chapter to -18 LUFS and encodes 64 kbps AAC. It also records exactly when each paragraph starts and ends, which is what lets the app highlight the paragraph being read. It runs on Modal next to the audio, one container per book, writing to the app’s Postgres database and storage bucket.</p>
+<p>Building it turned up one more narrator bug. Reused takes were matched on the page’s text, so chapter titles whose spoken form had changed (“Chapter XX” now read as “Chapter twenty”) kept their old readings; Whisper heard “Chapter 3” for XXIII. Takes now record the exact words they were generated from and are reused only for those words. 162 takes in 37 files were regenerated.</p>
+<p>The production run published 370 chapters, 64.9 hours, each book’s narration as its default. Modal pre-empted three containers along the way, and each picked up where it stopped.</p>
+<h2>More data: 14 readers, 101 hours</h2>
+<p>Retraining on 15 times the data, from 14 readers, cut first-take failures on the hardest sentences by about a sixth, mostly by halving accent drift. A listener couldn’t hear a difference on ordinary prose.</p>
+<p>The pilot had run out of data: seven hours supported about one epoch before overfitting. The idea was to let many readers teach the model how to narrate, while the blend of our two readers still decided whose voice it is.</p>
+<p>We screened the 43 living readers with five or more solo hours: 23 American, 18 English, 2 other. Accent drift was already the narrator’s commonest failure, so only Americans went in. Then we asked whether to include women. The voice comes from the speaker vector, not the data mix, but drift towards a very different voice was the risk, so the first run used men only: 14 readers.</p>
+<div class="scroll"><table><tr><th scope="col"></th><th scope="col">Pilot</th><th scope="col">14-reader set</th></tr>
+<tr><td>Readers</td><td class="n">2</td><td>14 (of 22 Americans prepared)</td></tr>
+<tr><td>Hours fetched</td><td class="n">13</td><td>239 for all 22</td></tr>
+<tr><td>Training hours</td><td class="n">6.9</td><td class="n">101</td></tr>
+<tr><td>Clips</td><td class="n">2,825</td><td class="n">40,373</td></tr>
+<tr><td>Training</td><td>under 30 min, H100</td><td>about 2 hours, H100</td></tr>
+</table></div>
+<p>To measure it we built a fixed test set from the eleven books: 649 sentences the current voice had needed four or more takes for, plus 200 easy controls. Each voice reads every sentence once, and we count how many fail the checks on the first take.</p>
+<div class="scroll"><table><tr><th scope="col">On 849 test sentences, first take</th><th scope="col">Current voice</th><th scope="col">14-reader voice</th></tr>
+<tr><td>Flagged</td><td class="n">44.4%</td><td class="n">37.7%</td></tr>
+<tr><td>Hard sentences flagged</td><td class="n">54.2%</td><td class="n">46.2%</td></tr>
+<tr><td>Accent drift</td><td class="n">163</td><td class="n">92</td></tr>
+<tr><td>Missing words</td><td class="n">66</td><td class="n">80</td></tr>
+<tr><td>Cut-off endings</td><td class="n">60</td><td class="n">71</td></tr>
+<tr><td>Voice match, Mark / Kevin</td><td class="n">0.53 / 0.49</td><td class="n">0.68 / 0.29</td></tr>
+</table></div>
+<p>Two lessons. Data fixed what data can fix, the accent, and did nothing for the model’s own habits, which are dropped and cut-off words. And the voice moved towards Mark F. Smith, who had 10 hours in the set to Kevin’s 3.4. We decided that was fine; what mattered was quality.</p>
+<p>The listening test, 22 passages of ordinary prose, came out at 5 to 4 with one tie over the ten passages judged. That’s a draw. The retry rates agreed: 18.1% against 18.8%.</p>
+<p>The scale-up hit every infrastructure problem it could:</p>
+<ul><li>Project Gutenberg refuses connections from Modal, so we fetched the book texts elsewhere and copied them in.</li>
+<li>One chapter crashed Whisper’s word timing and took a 765-chapter batch down with it.</li>
+<li>Modal’s spend limit disabled the workspace mid-run.</li>
+<li>A two-hour dataset build was cancelled when the client that started it was stopped. Builds now save every chapter as it finishes and run as deployed jobs, not tied to a client.</li>
+<li>Training read 40,000 small files from a network volume at under 1 MB a second, a six-hour wait before the first step. Copying them to local disk 64 at a time took three minutes.</li>
+</ul>
+<h2>Continuity: letting one sentence lead into the next</h2>
+<p>The biggest quality win came from changing how the model is called, not from training: feeding each sentence the one before it as a lead-in. A listener preferred that version 14 to 7.</p>
+<p>During the 14-reader test, the listener wrote of a Meditations passage that “each one sounds like a different character”. That was true of both voices, and it explained why more data didn’t help. The narrator generates every sentence on its own, so pitch, energy and tone reset at every full stop.</p>
+<p>The base model was trained to clone a voice from a reference clip plus its transcript and carry on in the same delivery. The library only allows that on the base model type, but the model underneath accepts it on any. So each sentence now gets the previous sentence’s passing take, its audio and words, as a lead-in. To keep batches full, the narrator works in waves: every paragraph’s first sentence, then every second sentence, and so on. Two guards:</p>
+<ul><li><strong>Only a passing take can be a lead-in</strong>, so an accent slip or a drifted voice can’t carry into the next sentence.</li>
+<li><strong>A paragraph starts fresh.</strong> The lead-in stays within a paragraph.</li>
+</ul>
+<p>On a blind test of 22 longer passages (3 to 6 sentences each), the lead-in won 14 to 7 with one tie. It won all three Dracula and all three Heart of Darkness passages. It lost all three Gatsby passages, the dialogue-heavy ones.</p>
+<p>The losses taught us three things:</p>
+<ol><li><strong>Carrying the narrator’s tone into a line of speech flattens it.</strong> The lead-in now starts fresh wherever narration switches to a quoted line or back. A dialogue-only test is still running.</li>
+<li><strong>A cut word had passed the checks.</strong> A lead-in take heard as “often a most uns-” for “often a most unseemly one” got through as a mere doubt, through two bugs. The last word, “one”, counted as a number, so the last-word check let it pass without asking Whisper. And the missing-word list skipped the last low-scoring word, “unseemly”, instead of the sentence’s last word. Both are fixed for every voice, lead-in or not.</li>
+<li><strong>It costs more retries:</strong> about a quarter of sentences need a second take, against 18% without it.</li>
+</ol>
+<p>The listener also asked about “We’ve met before,” muttered Gatsby, a line that should sound muttered and didn’t. The model sees the whole sentence, “muttered” included, before it speaks; it just doesn’t change its delivery for words like that. That would take a model trained to follow directions.</p>
+<h2>What it cost</h2>
+<p>The whole project, from the first dataset to the dialogue tests, came to about $125 of Modal time. Production narration runs at about $0.34 of GPU per finished hour.</p>
+<div class="scroll"><table><tr><th scope="col">Stage</th><th scope="col">GPU and CPU time (approx.)</th></tr>
+<tr><td>Pilot: data, training runs, diagnosing the recipe, verification chapters</td><td class="n">$50</td></tr>
+<tr><td>Eleven books: benchmark, cancelled launch, narration, spoken-edition re-narration, publishing</td><td class="n">$35</td></tr>
+<tr><td>14-reader experiment: fetch, transcription, dataset builds, training, test set</td><td class="n">$30</td></tr>
+<tr><td>Lead-in experiments and listening-test audio</td><td class="n">$10</td></tr>
+<tr><td><strong>Total</strong></td><td><strong>about $125</strong></td></tr>
+</table></div>
+<p>Roughly $15 of that was waste: two cancelled dataset builds and a training run stuck reading files, plus test runs repeated after our own mistakes.</p>
+<p>For scale, the same 3.2 million characters of the eleven books at commercial list prices would cost $48 with OpenAI’s cheapest voice, $97 with the HD voices (OpenAI, Google Chirp 3), $258 with ElevenLabs’ premium models and $6,500 or more with human narrators. None of those prices includes checking every sentence.</p>
+<h2>Price against quality, off the shelf</h2>
+<p>Among commercial voices, price barely predicts quality. The best-value voices now cost about what ours does, so owning the voice is the case for building our own, not saving money.</p>
+<figure><div class="scroll"><svg viewBox="10 0 706 430" role="img" aria-label="Scatter chart of 30 commercial voices. Price barely predicts listener score."><text class="t" x="11" y="22">Price barely predicts quality in speech APIs</text><g class="band"><rect x="336.1" y="70" width="45.4" height="310"/><text class="b" x="358.8" y="49" text-anchor="middle">Earbook narrator</text><text x="358.8" y="64" text-anchor="middle">$6.90 to $10.80, not on the arena</text></g><path d="M70 367.1H700" stroke="#e3e5e9"/><text x="62" y="371.1" text-anchor="end">900</text><path d="M70 302.5H700" stroke="#e3e5e9"/><text x="62" y="306.5" text-anchor="end">1000</text><path d="M70 237.9H700" stroke="#e3e5e9"/><text x="62" y="241.9" text-anchor="end">1100</text><path d="M70 173.3H700" stroke="#e3e5e9"/><text x="62" y="177.3" text-anchor="end">1200</text><path d="M70 108.8H700" stroke="#e3e5e9"/><text x="62" y="112.8" text-anchor="end">1300</text><text x="22" y="225" transform="rotate(-90 22 225)" text-anchor="middle">Arena score (Elo from blind votes)</text><path d="M70 380H700" stroke="#16181d"/><text x="140.3" y="398" text-anchor="middle">$1</text><text x="251.6" y="398" text-anchor="middle">$3</text><text x="373.7" y="398" text-anchor="middle">$10</text><text x="485.1" y="398" text-anchor="middle">$30</text><text x="607.1" y="398" text-anchor="middle">$100</text><text x="385" y="421" text-anchor="middle">List price per 1M characters (log scale)</text><circle cx="476.6" cy="77.8" r="5"><title>Qwen-Audio-3.1-TTS-Plus (Alibaba): 1348, $27.59 per 1M characters</title></circle><text class="k" x="472.6" y="95.8" text-anchor="middle">Qwen-Audio 3.1 Plus</text><circle cx="514.2" cy="79.7" r="5"><title>Eleven v4 Turbo (ElevenLabs): 1345, $40 per 1M characters</title></circle><text class="k" x="514.2" y="69.7" text-anchor="middle">ElevenLabs v4 Turbo</text><circle cx="584.5" cy="82.9" r="5"><title>Eleven v4 (ElevenLabs): 1340, $80 per 1M characters</title></circle><circle cx="407.8" cy="102.3" r="5"><title>StepAudio 3 TTS (StepFun): 1310, $14 per 1M characters</title></circle><circle cx="534.8" cy="110.7" r="5"><title>Sonic 3.6 (Cartesia): 1297, $49 per 1M characters</title></circle><circle cx="331.3" cy="111.3" r="5"><title>Simba 3.5 (Speechify): 1296, $6.58 per 1M characters</title></circle><text class="k" x="323.3" y="115.3" text-anchor="end">Speechify Simba 3.5</text><circle cx="424.4" cy="118.4" r="5"><title>Gemini 3.8 Flash TTS (Google): 1285, $16.49 per 1M characters</title></circle><circle cx="414.8" cy="121.0" r="5"><title>Fish Audio Drama 3 (open weights): 1281, $15 per 1M characters</title></circle><circle cx="448.1" cy="126.8" r="5"><title>Realtime TTS-2 (Inworld): 1272, $20.83 per 1M characters</title></circle><circle cx="383.6" cy="130.7" r="5"><title>Gemini 3.8 Flash-Lite TTS (Google): 1266, $11.03 per 1M characters</title></circle><circle cx="400.3" cy="165.6" r="5"><title>Voxtral 3 TTS (Mistral): 1212, $13 per 1M characters</title></circle><circle cx="607.1" cy="176.6" r="5"><title>Eleven v3 (ElevenLabs): 1195, $100 per 1M characters</title></circle><circle cx="607.1" cy="190.8" r="5"><title>Speech 2.8 HD (MiniMax): 1173, $100 per 1M characters</title></circle><circle cx="453.6" cy="203.7" r="5"><title>Azure HD 2.5 (Microsoft): 1153, $22 per 1M characters</title></circle><circle cx="485.1" cy="232.1" r="5"><title>TTS-1 HD (OpenAI): 1109, $30 per 1M characters</title></circle><circle cx="607.1" cy="243.7" r="5"><title>Multilingual v2 (ElevenLabs): 1091, $100 per 1M characters</title></circle><text class="k" x="607.1" y="233.7" text-anchor="middle">ElevenLabs Multilingual v2</text><circle cx="414.8" cy="245.0" r="5"><title>TTS-1 (OpenAI): 1089, $15 per 1M characters</title></circle><text class="k" x="422.8" y="249.0" text-anchor="start">OpenAI TTS-1</text><circle cx="654.8" cy="254.1" r="5"><title>Studio (Google): 1075, $160 per 1M characters</title></circle><text class="k" x="654.8" y="272.1" text-anchor="middle">Google Studio</text><circle cx="673.0" cy="256.6" r="5"><title>GPT-Realtime-2 (OpenAI): 1071, $191.56 per 1M characters</title></circle><circle cx="485.1" cy="261.2" r="5"><title>Polly Generative (Amazon): 1064, $30 per 1M characters</title></circle><circle cx="485.1" cy="262.5" r="5"><title>Chirp 3: HD (Google): 1062, $30 per 1M characters</title></circle><circle cx="96.6" cy="263.8" r="5"><title>Kokoro 82M (open weights): 1060, $0.65 per 1M characters</title></circle><text class="k" x="104.6" y="267.8" text-anchor="start">Kokoro 82M (open)</text><circle cx="593.6" cy="263.8" r="5"><title>Octave 2 (Hume AI): 1060, $87.5 per 1M characters</title></circle><circle cx="414.8" cy="280.5" r="5"><title>Azure Neural (Microsoft): 1034, $15 per 1M characters</title></circle><circle cx="607.1" cy="283.1" r="5"><title>Polly Long-Form (Amazon): 1030, $100 per 1M characters</title></circle><text class="k" x="599.1" y="287.1" text-anchor="end">Amazon Polly Long-Form</text><circle cx="607.1" cy="310.2" r="5"><title>Murf Speech Gen 2 (Murf AI): 988, $100 per 1M characters</title></circle><circle cx="406.3" cy="346.4" r="5"><title>Qwen3 TTS (Alibaba API): 932, $13.79 per 1M characters</title></circle><text class="k" x="414.3" y="350.4" text-anchor="start">Qwen3 TTS (API)</text><circle cx="280.8" cy="356.1" r="5"><title>WaveNet (Google): 917, $4 per 1M characters</title></circle><circle cx="421.3" cy="370.3" r="5"><title>Polly Neural (Amazon): 895, $16 per 1M characters</title></circle><circle cx="421.3" cy="372.2" r="5"><title>Neural2 (Google): 892, $16 per 1M characters</title></circle></svg></div><figcaption>30 of the 106 voices on Artificial Analysis’s Speech Arena, read December 2, 2026. Only voices with a list price are shown.</figcaption></figure>
+<p>The chart uses <a href="https://artificialanalysis.ai/text-to-speech/leaderboard/provider-voice">Artificial Analysis’s Speech Arena</a>, which ranks 106 voices by blind votes: listeners hear two voices read the same text and pick the more natural one, and the votes become an Elo score. What it shows:</p>
+<ul><li><strong>The top is crowded and not the most expensive.</strong> The highest-scoring voices cost $28 to $80 per million characters. Speechify’s Simba 3.5 scores within about 50 points of the top at $6.58.</li>
+<li><strong>Several premium-priced voices sit mid-table.</strong> ElevenLabs Multilingual v2 and Amazon Polly Long-Form, the voice Amazon sells for long reading, both cost $100 and score below OpenAI’s $15 TTS-1. Google Studio costs $160 and scores about the same.</li>
+<li><strong>The cheapest is open source.</strong> Kokoro, an 82-million-parameter open model, scores level with Google’s Chirp 3 HD at $0.65 per million characters.</li>
+<li><strong>Our base model’s family isn’t near the top as an API.</strong> Alibaba’s hosted Qwen3 TTS scores 932, near the bottom. Our fine-tune isn’t on the arena, so we can’t place it on this scale.</li>
+</ul>
+<p>Our narrator costs $6.90 per million characters for GPU time and about $10.80 all in. That’s level with the best-value commercial voices: Simba 3.5 at $6.58 and Google’s Gemini 3.8 Flash-Lite at $11.03. Two things the arena doesn’t capture favour building our own anyway. Its price is one pass with nothing checked, where ours includes verifying every sentence and retrying failures. And the arena judges short single samples for naturalness, the sentence-level test that misses the long-form problems this post is about. Against that, if a top voice reads ten hours as well as it reads one sentence, it may simply sound better. The only way to know is to narrate a chapter with it and run the same blind test.</p>
+<h2>What we learned, and what’s next</h2>
+<p>The model was the easy part. Most of the quality came from what surrounds it: clean labels, checks on every take, a text written to be spoken, and calling the model the way it was trained to be called.</p>
+<ul><li><strong>Listen blind.</strong> Every decision about delivery came from A/B tests where the listener didn’t know which was which. The metrics never once picked the better-sounding voice.</li>
+<li><strong>Metrics find faults; they don’t find quality.</strong> Forced alignment, Whisper, voice fingerprints and an accent classifier catch nearly everything that’s wrong. None of them hears a flat line or a wrong intonation.</li>
+<li><strong>Most “voice” failures were text failures.</strong> Greek, Chinese, Latin and odd typography caused most of the first run’s flags. Rewriting the text fixed more than any model change.</li>
+<li><strong>Read the training code.</strong> The published recipe trained on the wrong task, and the low precision masked it. A probe that measured loss under each input layout found it without a single training run.</li>
+<li><strong>More data fixes some things.</strong> It halved accent drift; it didn’t touch dropped words or delivery.</li>
+<li><strong>How you call the model matters as much as how you train it.</strong> The lead-in was the biggest preference win, with no training at all.</li>
+<li><strong>Infrastructure fails at scale.</strong> Network volumes are slow for many small files, clients get cancelled, and parallel jobs overwrite each other. Save progress as you go and run long jobs detached.</li>
+</ul>
+<p>Next:</p>
+<ol><li>Finish the dialogue test, then make the lead-in the default.</li>
+<li>Re-narrate the catalogue with the 14-reader voice and the lead-in: about $30 to $40 of GPU and an hour or two in parallel.</li>
+<li>Train against the checks. The narrator already scores every take, which is exactly the reward a reinforcement-learning setup needs. Training on pairs of passing and failing takes for the same sentence could cut the dropped and cut-off words that more data didn’t fix.</li>
+<li>Try women readers in the training set, now that we have a test that measures voice drift.</li>
+</ol>
+</article>
+</main>
+</body>
+</html>

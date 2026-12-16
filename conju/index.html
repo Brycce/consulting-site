@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conju</title><meta name="description" content="Conju, an AI receptionist for small businesses.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;800&display=swap">
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;grid-template-columns:1fr 1fr;font:500 19px/1.45 Figtree,sans-serif;color:#0d2b1e;background:#fff}
+header{padding:clamp(24px,6vw,88px);display:flex;flex-direction:column;justify-content:space-between;gap:48px}
+b{font-weight:800;font-size:26px;letter-spacing:-.03em}h1{font-weight:800;font-size:clamp(40px,5.2vw,76px);line-height:1;letter-spacing:-.04em;margin:0 0 20px;text-wrap:balance}p{margin:0;max-width:30em}
+a{color:inherit;text-underline-offset:.18em}a:hover{color:#17824f}:focus-visible{outline:3px solid #1f9d61;outline-offset:3px}
+main{background:#1f9d61;display:grid;place-items:center;padding:40px 24px}
+ol{list-style:none;margin:0;padding:0;width:100%;max-width:390px;display:grid;gap:10px}
+li{padding:12px 17px;border-radius:22px;max-width:84%;width:fit-content;background:#fff}
+.in{justify-self:end;background:#0d2b1e;color:#fff}.call{background:none;color:#fff;max-width:none;justify-self:center;font-weight:800}
+@media(prefers-reduced-motion:no-preference){li{animation:up .4s both cubic-bezier(.2,.8,.3,1)}li:nth-child(2){animation-delay:.6s}li:nth-child(3){animation-delay:1.5s}li:nth-child(4){animation-delay:2.4s}li:nth-child(5){animation-delay:3.2s}@keyframes up{from{opacity:0;transform:translateY(12px)}}}
+@media(max-width:760px){body{grid-template-columns:1fr}header{gap:40px}main{padding:44px 20px}}
+</style></head><body>
+<header><b>Conju</b><div><h1>Missed the call? Conju texts back.</h1><p>An AI receptionist for small businesses. It answers the customer, finds out what they need and books the job.</p></div>
+<p><a href="https://www.douglasmagazine.com/10-to-watch-winner-2025-conju/">Douglas magazine’s 10 to Watch, 2025</a><br>Made by <a href="/">Bryce Edwards</a> and team</p></header>
+<main><ol aria-label="Example conversation"><li class="call">Missed call, 4:52 pm</li><li>Hi, sorry we missed you. What can we help with?</li><li class="in">My water heater is leaking</li><li>We can send someone tomorrow at 9. What’s the address?</li><li class="in">Perfect, 18 Fern St</li></ol></main>
+</body></html>
